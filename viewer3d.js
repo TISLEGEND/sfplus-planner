@@ -1,15 +1,15 @@
 import * as T from './viewer3d-vendor/three.module.js?v=20261218-0722';
 // 좌표: 세이브·게임은 UE(왼손, cm). 화면은 UE (X,-Y,Z) m 로 거울 변환해 오른손 three.js 에서도 지도와 같은 방향으로 보이게 한다.
 const $=id=>document.getElementById(id),status=$('status'),vp=$('viewport');
-const renderer=new T.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
+const renderer=new T.WebGLRenderer({antialias:devicePixelRatio<=1,powerPreference:'high-performance'});
 renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));renderer.setClearColor(0x9fc3d8);vp.prepend(renderer.domElement);
-const scene=new T.Scene();scene.background=new T.Color(0x9fc3d8);scene.fog=new T.Fog(0x9fc3d8,2500,9000);
+const scene=new T.Scene();scene.background=new T.Color(0x9fc3d8);scene.fog=new T.Fog(0x9fc3d8,2500,5000);
 scene.add(new T.HemisphereLight(0xf0f9ff,0x5d6650,1.9));const sun=new T.DirectionalLight(0xfff4e0,2.2);sun.position.set(-0.45,0.35,0.82).multiplyScalar(1000);scene.add(sun);
-const camera=new T.PerspectiveCamera(55,1,.2,20000);camera.up.set(0,0,1);
+const camera=new T.PerspectiveCamera(55,1,.2,5000);camera.up.set(0,0,1);
 const root=new T.Group();scene.add(root);const terrainGroup=new T.Group();scene.add(terrainGroup);
 const box=new T.BoxGeometry(1,1,1),dummy=new T.Object3D();
 let catalogue,data,models=null,terrain=null,selected=null,low=false,yaw=0,pitch=-.6,needsRender=true,last=performance.now(),frameMs=0,drag=null,worker=null,loadId=0;
-const keys=new Set(),materials=new Map(),pickables=[],drawStats={buildings:0,modeled:0,boxes:0,curves:0,wires:0};let nodesMesh,selectionMesh,water;
+const keys=new Set(),materials=new Map(),pickables=[],buildingCells=new Map(),drawStats={buildings:0,modeled:0,boxes:0,curves:0,wires:0};let nodesMesh,selectionMesh,water;
 const color={foundation:0x8d969c,wall:0xb3bcc0,production:0x5bd9b0,power:0xffc663,storage:0xbd94ec,miner:0xed9653,other:0x9aa9b6,belt:0x3c4147,pipe:0xd9dde0,wire:0x2b2b2b};
 const machineColor={ConstructorMk1:0xe8a25c,SmelterMk1:0xed9363,FoundryMk1:0xd9ad61,AssemblerMk1:0xe39b55,Crusher:0xef7c64,SorterMk1:0xe695bd,Cleaner2:0x7bd2c4,SoldifierAndCooler:0x79a4dc,GeneratorBiomass_Automated:0xf0b34a,GeneratorIntegratedBiomass:0xf0b34a,ConveyorAttachmentSplitter:0xd28a4a,ConveyorAttachmentMerger:0xd28a4a,PowerPoleMk1:0xb9a77a,StorageContainerMk1:0xc9a0e6};
 const kind=c=>/Foundation(?!Passthrough)|Ramp|Roof/i.test(c)?'foundation':/Wall|Glass|Window/i.test(c)?'wall':/Miner|Mining|Extractor|WaterPump|Fracking|OilPump|Drill/i.test(c)?'miner':/Generator|PowerStorage|Battery/i.test(c)?'power':/Storage|Container|Sink|Dimensional/i.test(c)?'storage':/Constructor|Assembler|Manufacturer|Smelter|Foundry|Refinery|Blender|Packager|Crusher|Cleaner|Collider|Converter|Encoder|Mixer|Furnace|Press|Kiln|Machine|Sorter|Soldifier/i.test(c)?'production':'other';
@@ -25,19 +25,19 @@ function lookAt(p){setDir(p.clone().sub(camera.position));}
 function baseMatrix(b){return new T.Matrix4().compose(v(b.p),mq(b.q),new T.Vector3(...b.s));}
 function dimMatrix(b){const d=b.dim,center=d.min.map((x,i)=>(x+d.max[i])/200),size=d.min.map((x,i)=>Math.max(.02,(d.max[i]-x)/100));center[1]=-center[1];
  return baseMatrix(b).multiply(new T.Matrix4().compose(new T.Vector3(...center),new T.Quaternion(),new T.Vector3(...size)));}
-const modelOf=c=>models?.classes[c]?.[low?'lo':'hi']||models?.classes[c]?.hi||null;
+const modelOf=(c,detail=low?'lo':'hi')=>models?.classes[c]?.[detail]||models?.classes[c]?.hi||null;
 function boundsMatrix(b){const m=modelOf(b.c);if(!m)return dimMatrix(b);const c=m.min.map((x,i)=>(x+m.max[i])/2),s=m.min.map((x,i)=>Math.max(.05,m.max[i]-x));return baseMatrix(b).multiply(new T.Matrix4().compose(new T.Vector3(...c),new T.Quaternion(),new T.Vector3(...s)));}
 function heightRange(){return [$('minHeight').value===''?-Infinity:Number($('minHeight').value),$('maxHeight').value===''?Infinity:Number($('maxHeight').value)];}
 function buildingBounds(b){return new T.Box3(new T.Vector3(-.5,-.5,-.5),new T.Vector3(.5,.5,.5)).applyMatrix4(boundsMatrix(b));}
-function visible(b){const [min,max]=heightRange();if($('walls').checked&&kind(b.c)==='wall')return false;const bounds=buildingBounds(b);return bounds.max.z>=min&&bounds.min.z<=max;}
+function visible(b,bounds=buildingBounds(b)){const [min,max]=heightRange();if($('walls').checked&&kind(b.c)==='wall')return false;return bounds.max.z>=min&&bounds.min.z<=max;}
 function curveVisible(points){const [min,max]=heightRange();return Math.max(...points.map(p=>p[2]/100))>=min&&Math.min(...points.map(p=>p[2]/100))<=max;}
-function clear(){while(root.children.length){const o=root.children[0];root.remove(o);if(o.geometry&&o.geometry!==box&&!o.geometry.userData.shared)o.geometry.dispose();o.dispose?.();}pickables.length=0;}
+function clear(){while(root.children.length){const o=root.children[0];root.remove(o);if(o.userData.buildingBatch)continue;if(o.geometry&&o.geometry!==box&&!o.geometry.userData.shared)o.geometry.dispose();o.dispose?.();}pickables.length=0;for(const cell of buildingCells.values())for(const batch of cell.batches)for(const mesh of batch.meshes.values())mesh.dispose();buildingCells.clear();lodPosition.set(Infinity,Infinity,Infinity);}
 const groupAdd=(groups,key,entry)=>{if(!groups.has(key))groups.set(key,[]);groups.get(key).push(entry);};
 const cell=p=>Math.floor(p[0]/25000)+','+Math.floor(p[1]/25000);
 function bezierSamples(points,n){const result=[];for(let i=1;i<points.length;i++){const a=points[i-1],b=points[i],p0=v(a.p),p1=v(a.p.map((x,j)=>x+a.l[j]/3)),p2=v(b.p.map((x,j)=>x-b.a[j]/3)),p3=v(b.p);const curve=new T.CubicBezierCurve3(p0,p1,p2,p3);const length=curve.getLength(),steps=Math.max(n,Math.min(96,Math.ceil(length/(low?10:4))));for(let j=i===1?0:1;j<=steps;j++)result.push(curve.getPoint(j/steps));}return result;}
 // 실제 메시: data/viewer3d-models.bin.gz (tools/meshx/build_models.py)
 const geoCache=new Map();
-function modelGeometry(c){const m=modelOf(c);if(!m)return null;const key=c+(low?'|lo':'|hi');if(geoCache.has(key))return geoCache.get(key);
+function modelGeometry(c,detail){const m=modelOf(c,detail);if(!m)return null;const key=c+(m===models.classes[c].hi?'|hi':'|lo');if(geoCache.has(key))return geoCache.get(key);
  const buf=models.buffer,stride=16,g=new T.BufferGeometry();const vbytes=new Uint8Array(buf,m.v*stride,m.vc*stride);const copy=new ArrayBuffer(vbytes.length);new Uint8Array(copy).set(vbytes);
  const ib=new T.InterleavedBuffer(new Float32Array(copy),4);g.setAttribute('position',new T.InterleavedBufferAttribute(ib,3,0));
  const i8=new Int8Array(copy),u8=new Uint8Array(copy),nor=new Int8Array(m.vc*3),col=new Uint8Array(m.vc*3);
@@ -47,10 +47,52 @@ function modelGeometry(c){const m=modelOf(c);if(!m)return null;const key=c+(low?
  g.computeBoundingBox();g.computeBoundingSphere();g.userData.shared=true;geoCache.set(key,g);return g;}
 // 벨트: 납작한 판, 파이프: 둥근 관
 const beltGeo=new T.BoxGeometry(1,1,1);beltGeo.userData.shared=true;const pipeGeo=new T.CylinderGeometry(1,1,1,10,1);pipeGeo.userData.shared=true;
-function rebuild(){if(!data)return;clear();const groups=new Map(),tubes=new Map();drawStats.buildings=drawStats.modeled=drawStats.boxes=drawStats.curves=drawStats.wires=0;
- for(const b of data.buildings){if(!visible(b))continue;const has=!!modelOf(b.c);groupAdd(groups,kind(b.c)+'|'+b.c+'|'+(has?'m':'b')+'|'+cell(b.p),{matrix:has?baseMatrix(b):dimMatrix(b),record:b});drawStats.buildings++;has?drawStats.modeled++:drawStats.boxes++;}
- for(const [key,list] of groups){const [k,c,t]=key.split('|');const g=t==='m'?modelGeometry(c):box;const col=machineColor[c]??color[k]??0x79bc91;
-  const mesh=new T.InstancedMesh(g,mat((t==='m'?'m:':'b:')+col,col),list.length);mesh.userData.records=[];list.forEach((item,i)=>{mesh.setMatrixAt(i,item.matrix);mesh.userData.records.push(item.record);});mesh.computeBoundingBox();mesh.computeBoundingSphere();root.add(mesh);pickables.push(mesh);}
+const lodPosition=new T.Vector3(Infinity,Infinity,Infinity);
+function buildingMesh(batch,detail){
+ if(!batch.meshes.has(detail)){
+  const geometry=detail==='box'?box:modelGeometry(batch.c,detail);
+  const mesh=new T.InstancedMesh(geometry,mat((detail==='box'?'b:':'m:')+batch.color,batch.color),batch.records.length);
+  mesh.userData.buildingBatch=true;mesh.userData.records=batch.records;
+  const matrices=detail==='box'?batch.boxMatrices:batch.modelMatrices;
+  matrices.forEach((matrix,i)=>mesh.setMatrixAt(i,matrix));
+  mesh.computeBoundingSphere();batch.meshes.set(detail,mesh);
+ }
+ return batch.meshes.get(detail);
+}
+function updateBuildingLod(){
+ if(lodPosition.equals(camera.position))return;
+ lodPosition.copy(camera.position);
+ drawStats.modeled=drawStats.boxes=0;
+ for(const {bounds,batches} of buildingCells.values()){
+  const distance=bounds.distanceToPoint(camera.position);
+  const detail=low?(distance<800?'lo':'box'):(distance<220?'hi':distance<800?'lo':'box');
+  for(const batch of batches){
+   const tier=batch.modelMatrices?detail:'box';
+   if(batch.tier!==tier){
+    if(batch.tier)root.remove(batch.meshes.get(batch.tier));
+    root.add(buildingMesh(batch,tier));batch.tier=tier;
+   }
+   drawStats[tier==='box'?'boxes':'modeled']+=batch.records.length;
+  }
+ }
+}
+function rebuild(){if(!data)return;clear();const tubes=new Map();drawStats.buildings=drawStats.modeled=drawStats.boxes=drawStats.curves=drawStats.wires=0;
+ for(const b of data.buildings){
+  const bounds=buildingBounds(b);
+  if(!visible(b,bounds))continue;
+  const id=cell(b.p);
+  if(!buildingCells.has(id))buildingCells.set(id,{bounds:new T.Box3(),instances:[],groups:new Map()});
+  const district=buildingCells.get(id);
+  district.bounds.union(bounds);district.instances.push(bounds);groupAdd(district.groups,b.c,b);drawStats.buildings++;
+ }
+ for(const district of buildingCells.values()){
+  district.batches=[];
+  for(const [c,records] of district.groups){
+   district.batches.push({c,records,color:machineColor[c]??color[kind(c)]??0x79bc91,
+    modelMatrices:modelOf(c)?records.map(baseMatrix):null,boxMatrices:records.map(boundsMatrix),meshes:new Map()});
+  }
+  delete district.groups;
+ }
  for(const c of data.curves){const points=bezierSamples(c.points,low?4:12);if(!curveVisible(points.map(p=>[p.x*100,-p.y*100,p.z*100])))continue;
   const k=/Pipe|Hypertube/i.test(c.c)?'pipe':'belt';
   for(let i=1;i<points.length;i++){const a=points[i-1],b=points[i],d=b.clone().sub(a),len=d.length();if(len<.001)continue;const dir=d.clone().normalize();let m;
@@ -107,10 +149,24 @@ async function loadTerrain(){const [meta,blob,wj]=await Promise.all([fetch('data
  terrainMat=new T.MeshStandardMaterial({map:mapTexture,roughness:.95,metalness:0,color:0xe8eee6,side:T.DoubleSide});
  for(let cy=0;cy*CH<h-1;cy++)for(let cx2=0;cx2*CH<w-1;cx2++){const mesh=new T.Mesh(chunkGeometry(cx2,cy,8),terrainMat);mesh.userData={cx:cx2,cy:cy,level:8,geos:{8:mesh.geometry}};mesh.matrixAutoUpdate=false;terrainGroup.add(mesh);chunks.push(mesh);}
  // 바다(게임 바다 평면 높이)와 호수·강 수면
- const wm=new T.MeshStandardMaterial({color:0x2f6f8f,roughness:.25,metalness:.1,transparent:true,opacity:.82});water=new T.Group();
- const sea=new T.Mesh(new T.PlaneGeometry(24000,24000),wm);sea.position.set(500,0,wj.oceanZ);water.add(sea);
- const pg=new T.PlaneGeometry(1,1);for(const [x,y,zz,sx,sy,yawDeg] of wj.planes){if(zz<wj.oceanZ+.5&&sx*sy>40000)continue;const m=new T.Mesh(pg,wm);m.position.set(x,-y,zz);m.rotation.z=-T.MathUtils.degToRad(yawDeg);m.scale.set(sx,sy,1);water.add(m);}
- scene.add(water);water.visible=$('map').checked;terrainGroup.visible=$('map').checked;updateTerrainLod(true);status.textContent=status.textContent.replace('지형: 불러오는 중','지형: 게임 높이맵 적용');needsRender=true;}
+ const wm=new T.MeshStandardMaterial({color:0x2f6f8f,roughness:.25,metalness:.1,transparent:true,opacity:.82});
+ const positions=[],normals=[],indices=[];
+ function addWaterPlane(x,y,z,width,height,angle){
+  const first=positions.length/3,cos=Math.cos(angle),sin=Math.sin(angle);
+  for(const [u,v] of [[-.5,-.5],[.5,-.5],[.5,.5],[-.5,.5]]){
+   positions.push(x+u*width*cos-v*height*sin,y+u*width*sin+v*height*cos,z);normals.push(0,0,1);
+  }
+  indices.push(first,first+1,first+2,first,first+2,first+3);
+ }
+ addWaterPlane(500,0,wj.oceanZ,24000,24000,0);
+ for(const [x,y,z,sx,sy,yawDeg] of wj.planes){
+  if(z<wj.oceanZ+.5&&sx*sy>40000)continue;
+  addWaterPlane(x,-y,z,sx,sy,-T.MathUtils.degToRad(yawDeg));
+ }
+ const waterGeo=new T.BufferGeometry();
+ waterGeo.setAttribute('position',new T.Float32BufferAttribute(positions,3));
+ waterGeo.setAttribute('normal',new T.Float32BufferAttribute(normals,3));waterGeo.setIndex(indices);
+ water=new T.Mesh(waterGeo,wm);scene.add(water);water.visible=$('map').checked;terrainGroup.visible=$('map').checked;updateTerrainLod(true);status.textContent=status.textContent.replace('지형: 불러오는 중','지형: 게임 높이맵 적용');needsRender=true;}
 let lodTimer=0;function updateTerrainLod(force){if(!terrain)return;const now=performance.now();if(!force&&now-lodTimer<120)return;lodTimer=now;let built=0;const cam=camera.position;
  for(const m of chunks){const {cx,cy}=m.userData,mx=terrain.ox+(cx+.5)*CH*terrain.step,my=-(terrain.oy+(cy+.5)*CH*terrain.step),d=Math.hypot(cam.x-mx,cam.y-my,Math.max(0,cam.z-150)*.5);
   const want=low?(d<700?2:d<1800?4:8):(d<550?1:d<1300?2:d<2600?4:8);if(want===m.userData.level)continue;
@@ -122,14 +178,60 @@ function resize(){renderer.setSize(vp.clientWidth,vp.clientHeight);camera.aspect
 // ── 조작: 좌드래그 회전(클릭 지점 기준) · 우/휠클릭 드래그 이동 · 휠 커서 방향 확대 · WASD 보는 방향 기준 ──
 let pivot=new T.Vector3();const ray=new T.Raycaster();
 function ndc(e){const r=renderer.domElement.getBoundingClientRect();return new T.Vector2((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);}
-function pickPoint(e){ray.setFromCamera(ndc(e),camera);const hits=ray.intersectObjects([...pickables,...(terrainGroup.visible?chunks:[])],false);if(hits[0])return hits[0].point;
- const o=ray.ray.origin,d=ray.ray.direction,gz=groundZ(o.x,-o.y)??0;if(d.z<-1e-3){const t=(gz-o.z)/d.z;if(t>0&&t<8000)return o.clone().addScaledVector(d,t);}return o.clone().addScaledVector(d,300);}
+function cursorRay(e){camera.updateMatrixWorld();ray.setFromCamera(ndc(e),camera);ray.far=camera.far;}
+function pickPoint(e){
+ cursorRay(e);
+ const point=new T.Vector3(),boxHit=new T.Vector3(),origin=ray.ray.origin;
+ let buildingDistance=Infinity;
+ for(const {bounds,instances} of buildingCells.values()){
+  if(!bounds.containsPoint(origin)&&!ray.ray.intersectBox(bounds,boxHit))continue;
+  for(const instance of instances){
+   if(!instance.containsPoint(origin)&&ray.ray.intersectBox(instance,boxHit)){
+    buildingDistance=Math.min(buildingDistance,origin.distanceTo(boxHit));
+   }
+  }
+ }
+ const heightGap=t=>{
+  ray.ray.at(t,point);
+  return point.z-(groundZ(point.x,-point.y)??0);
+ };
+ let previous=heightGap(0);
+ const limit=Math.min(camera.far,buildingDistance);
+ for(let start=0;start<limit;start+=16){
+  const t=Math.min(start+16,limit);
+  const gap=heightGap(t);
+  if(previous>=0&&gap<=0){
+   let near=start,far=t;
+   for(let i=0;i<8;i++){const mid=(near+far)/2;if(heightGap(mid)>0)near=mid;else far=mid;}
+   return ray.ray.at(far,point);
+  }
+  previous=gap;
+ }
+ return ray.ray.at(buildingDistance<=camera.far?buildingDistance:300,point);
+}
+function pickRecord(e){
+ cursorRay(e);
+ const hits=ray.intersectObjects(pickables,false);
+ let closest=hits[0];
+ const cellHit=new T.Vector3();
+ for(const {bounds,batches} of buildingCells.values()){
+  if(!bounds.containsPoint(ray.ray.origin)){
+   if(!ray.ray.intersectBox(bounds,cellHit)||ray.ray.origin.distanceTo(cellHit)>(closest?.distance??ray.far))continue;
+  }
+  for(const batch of batches){
+   const mesh=buildingMesh(batch,batch.modelMatrices?(low?'lo':'hi'):'box');
+   const hit=ray.intersectObject(mesh,false)[0];
+   if(hit&&(!closest||hit.distance<closest.distance))closest=hit;
+  }
+ }
+ return closest?.object.userData.records[closest.instanceId];
+}
 function tick(now){requestAnimationFrame(tick);const dt=Math.min(.05,(now-last)/1000);last=now;frameMs=frameMs*.9+dt*1000*.1;
  if(keys.size){const alt=Math.max(1,camera.position.z-(groundZ(camera.position.x,-camera.position.y)??0)),speed=(keys.has('ShiftLeft')||keys.has('ShiftRight')?4:1)*Math.max(25,Math.min(600,alt*.9))*dt;
   const forward=new T.Vector3(Math.cos(yaw),Math.sin(yaw),0),right=new T.Vector3(Math.sin(yaw),-Math.cos(yaw),0);const move=new T.Vector3();
   if(keys.has('KeyW'))move.add(forward);if(keys.has('KeyS'))move.sub(forward);if(keys.has('KeyD'))move.add(right);if(keys.has('KeyA'))move.sub(right);if(keys.has('KeyE')||keys.has('Space'))move.z+=1;if(keys.has('KeyQ')||keys.has('KeyC'))move.z-=1;
   if(move.lengthSq()){move.normalize().multiplyScalar(speed);camera.position.add(move);pivot.add(move);needsRender=true;}}
- updateTerrainLod(false);
+ updateBuildingLod();updateTerrainLod(false);
  if(needsRender){renderer.render(scene,camera);needsRender=false;$('stats').textContent=`${low?'저사양':'표준'} · 건물 ${drawStats.buildings} (모델 ${drawStats.modeled} · 상자 ${drawStats.boxes}) · ${renderer.info.render.calls} draw calls · ${renderer.info.render.triangles.toLocaleString()} 삼각형 · 고도 ${camera.position.z.toFixed(0)} m`;}}
 window.addEventListener('keydown',e=>{const t=e.target;if(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT'||t.isContentEditable))return;if(e.ctrlKey||e.altKey||e.metaKey)return;if(['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE','KeyC','Space','ShiftLeft','ShiftRight'].includes(e.code)){keys.add(e.code);e.preventDefault();}});window.addEventListener('keyup',e=>keys.delete(e.code));window.addEventListener('blur',()=>{keys.clear();drag=null;});vp.addEventListener('blur',()=>keys.clear());
 vp.addEventListener('contextmenu',e=>e.preventDefault());
@@ -142,7 +244,7 @@ el.addEventListener('pointermove',e=>{if(!drag)return;const dx=e.clientX-drag.x,
   camera.position.copy(pivot).add(off);setDir(dir);}
  else{const h=el.clientHeight,scale=2*Math.tan(T.MathUtils.degToRad(camera.fov/2))*Math.max(5,drag.dist)/h;const r=new T.Vector3().setFromMatrixColumn(camera.matrixWorld,0),u=new T.Vector3().setFromMatrixColumn(camera.matrixWorld,1);
   const mv=r.multiplyScalar(-dx*scale).add(u.multiplyScalar(dy*scale));camera.position.add(mv);pivot.add(mv);needsRender=true;}});
-el.addEventListener('pointerup',e=>{const d=drag;drag=null;if(d&&!d.moved&&e.button===0){ray.setFromCamera(ndc(e),camera);const hit=ray.intersectObjects(pickables,false)[0];if(hit)showInfo(hit.object.userData.records[hit.instanceId]);}});
+el.addEventListener('pointerup',e=>{const d=drag;drag=null;if(d&&!d.moved&&e.button===0){const record=pickRecord(e);if(record)showInfo(record);}});
 el.addEventListener('pointercancel',()=>drag=null);
 el.addEventListener('wheel',e=>{e.preventDefault();const p=pickPoint(e),d=camera.position.distanceTo(p),k=e.deltaY<0?.18:-.22;const step=Math.max(-2500,Math.min(d-3,d*k));if(e.deltaY<0&&d<4)return;camera.position.addScaledVector(p.clone().sub(camera.position).normalize(),step);needsRender=true;},{passive:false});
 $('home').onclick=()=>{home();vp.focus();};$('goSelected').onclick=()=>{if(selected)focusBuilding(selected);};$('closeInfo').onclick=()=>{$('info').hidden=true;selectionMesh.visible=false;selected=null;needsRender=true;};
