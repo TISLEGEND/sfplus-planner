@@ -60,7 +60,7 @@ function routedPath(route,start,waypoints=[],end,clearance=40){
  return window.SFChannelRouter.path(clean,false);
 }
 function setLineStyle(style){
- snapshot();g.lineStyle=style;
+ snapshot();g.lineStyle=style;render();
  for(const path of $('gLines').children)if(path.dataset.route)path.setAttribute('d',routedPath(JSON.parse(path.dataset.route),JSON.parse(path.dataset.start),JSON.parse(path.dataset.waypoints||'[]'),JSON.parse(path.dataset.end),+path.dataset.clearance||40));
  $('gLineCurve').setAttribute('aria-pressed',String(style==='curve'));
  $('gLineOrthogonal').setAttribute('aria-pressed',String(style!=='curve'));
@@ -78,13 +78,15 @@ box.onpointerdown=e=>{if(e.button!==0||e.target.closest('button'))return;e.preve
 const channelEdges=[...display.edges,...(g.diagramEdges||[]).map((e,i)=>({...e,id:'diagram-'+i,item:e.label,diagram:true}))];
 const channelRoutes=new Map();
 const createChannelJobs=()=>channelEdges.flatMap(edge=>{const n=pos.get(project(edge.from)),m=pos.get(project(edge.to));if(!n||!m||n.id===m.id)return [];const nr=nodeResult(n),mr=nodeResult(m),vn=window.MODELER_VISUALS[n.originalName],vm=window.MODELER_VISUALS[m.originalName];const i=edge.diagram?Math.max(0,vn?.output.indexOf(edge.item)??0):nr.output.findIndex(a=>a.item===edge.item&&(a.port??0)===(edge.fromPort??0)),j=edge.diagram?Math.max(0,vm?.input.indexOf(edge.item)??0):mr.input.findIndex(a=>a.item===edge.item&&(a.port??0)===(edge.toPort??0));return i<0||j<0?[]:[{id:edge.id,a:portPosition(n,false,i),b:portPosition(m,true,j),waypoints:edge.waypoints||[]}];});
-const channelKey=()=>JSON.stringify({boxes:[...pos.values()].map(n=>({...origin(n),w:width(n),h:height(n)})),jobs:createChannelJobs(),gap:8});
+const channelKey=()=>JSON.stringify({boxes:[...pos.values()].map(n=>({...origin(n),w:width(n),h:height(n)})),jobs:createChannelJobs(),gap:8,curve:g.lineStyle==='curve'});
 const cachedKey=channelKey();
 if(channelCache?.key===cachedKey){for(const [id,route] of channelCache.routes)channelRoutes.set(id,route);}else{
 // Routing is geometry-only: congestion must never rewrite user positions.
 const jobs=createChannelJobs(),boxes=[...pos.values()].map(n=>({...origin(n),w:width(n),h:height(n)}));
 const router=new window.SFChannelRouter.Router(boxes,jobs,8);
 for(const [index,job] of jobs.entries()){
+ // Curves only use the two ports, so skip the orthogonal lane search.
+ if(g.lineStyle==='curve'){channelRoutes.set(job.id,[job.a,{x:job.a.x+16,y:job.a.y},{x:job.b.x-16,y:job.b.y},job.b]);continue;}
  try{channelRoutes.set(job.id,router.route(job.a,job.b,job.waypoints,job.id));}
  catch(error){
   // Keep every edge, even when ports/stubs are trapped inside nearby boxes.

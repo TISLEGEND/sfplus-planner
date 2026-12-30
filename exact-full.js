@@ -49,15 +49,19 @@ function status(vs){for(const v of vs){if(v.b===null||v.b.cmp(Z)<0||v.b.cmp(v.a)
  let result=0;for(const v of vs)if(v.state===1){vs.forEach(x=>x.visited=false);const s=walk(v,null);if(s===1)return 1;if(s===2)result=2;}return result;}
 // d/q: lexicographic node value, then absolute deviation from equal division.
 function candidate(vs,best){let tied=true;const deviations=[];for(let i=0;i<vs.length;i++){const v=vs[i];if(tied&&best){const c=v.b.cmp(best.x[i]);if(c<0)return best;if(c>0)tied=false;}const dd=[];for(let ki=0;ki<v.c.length;ki++){const k=v.c[ki],mean=v.b.div(k.a.length),deviation=k.a.reduce((s,m)=>s.add(m.f.b.mul(m.b).sub(mean).abs()),Z);if(tied&&best){const c=best.deviations[i][ki].cmp(deviation);if(c<0)return best;if(c>0)tied=false;}dd.push(deviation);}deviations.push(dd);}return {x:vs.map(v=>v.b),deviations};}
+// Iterable that remembers what it already produced, so nested searches can restart it.
+function lazy(source){const seen=[];let done=false;return {*[Symbol.iterator](){for(let i=0;;i++){if(i===seen.length){if(done)return;const next=source.next();if(next.done){done=true;return;}seen.push(next.value);}yield seen[i];}}};}
 // d/c/c: base equalities, independent caps sorted ascending, priority candidates.
 function constraints(vs){const n=vs.length,row=()=>Array(n+1).fill(Z),base=[],caps=[],groups=[];vs.forEach((v,i)=>v.index=i);refine(vs);
  for(const v of vs){for(const k of v.c){const r=row();r[v.index]=new R(-1);for(const m of k.a)r[m.f.index]=r[m.f.index].add(m.b);base.push(r);}if(v.j===null){const r=row();r[v.index]=O;r[n]=v.a;caps.push(r);}}
  caps.sort((a,b)=>a[n].cmp(b[n]));
- for(const v of vs)for(const k of v.c){const by=new Map();for(const m of k.a){let list=by.get(m.priority);if(!list)by.set(m.priority,list=[]);const at=list.findIndex(x=>x.f===m.f);if(at<0)list.push(m);else if(m.b.cmp(list[at].b)>0)list[at]=m;}const levels=[...by].sort((a,b)=>a[0]-b[0]).map(x=>x[1]),options=[];
- for(let level=0;level<levels.length;level++){const list=levels[level];if(level){const zero=list.map(m=>{const r=row();r[m.f.index]=O;return r;});options.forEach(x=>x.push(...zero));options.push(zero);}
- function combinations(previous,count,r,start){while(start+count<=list.length){const m=list[start],r2=r.slice();r2[m.f.index]=m.b;const next=[...previous,r2];if(count===1)options.push(next);else combinations(next,count-1,r,start+1);start++;}}
- for(let count=list.length-1;count>0;count--)for(let start=0;start<list.length-count;start++){const r=row();r[list[start].f.index]=list[start].b.neg();combinations([],count,r,start+1);}}
- groups.push(options);}
+ for(const v of vs)for(const k of v.c){const by=new Map();for(const m of k.a){let list=by.get(m.priority);if(!list)by.set(m.priority,list=[]);const at=list.findIndex(x=>x.f===m.f);if(at<0)list.push(m);else if(m.b.cmp(list[at].b)>0)list[at]=m;}const levels=[...by].sort((a,b)=>a[0]-b[0]).map(x=>x[1]);
+ // A wide hub has ~2^n candidates; produce them on demand, in the same order.
+ const zeros=levels.map((list,level)=>level?list.map(m=>{const r=row();r[m.f.index]=O;return r;}):[]);
+ function* generate(){for(let level=0;level<levels.length;level++){const list=levels[level],tail=zeros.slice(level+1).flat();if(level)yield [...zeros[level],...tail];
+ function* combinations(previous,count,r,start){while(start+count<=list.length){const m=list[start],r2=r.slice();r2[m.f.index]=m.b;const next=[...previous,r2];if(count===1)yield [...next,...tail];else yield* combinations(next,count-1,r,start+1);start++;}}
+ for(let count=list.length-1;count>0;count--)for(let start=0;start<list.length-count;start++){const r=row();r[list[start].f.index]=list[start].b.neg();yield* combinations([],count,r,start+1);}}}
+ groups.push(lazy(generate()));}
  return {base,choices:[...caps.map(r=>[[r]]),...groups]};}
 function search(vs,ordered=false){if(vs.length===1){vs[0].b=vs[0].a;return true;}if(!ordered)vs=order(vs);const {base,choices}=constraints(vs),rows=Array(vs.length);let count=0;for(const row of base)rows[count++]=row;let best=null;
  const apply=()=>{if(count<vs.length)return false;const x=gaussian(vs.length,rows);if(!x)return false;x.forEach((v,i)=>vs[i].b=v);return true;};if(apply())return true;
